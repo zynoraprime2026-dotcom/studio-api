@@ -254,3 +254,24 @@ at `/data`** (the `WORK_DIR`) so finished movies and scene assets survive
 deploys and restarts. Subtitles are muxed as a soft `mov_text` track (no libass
 needed); the same subtitles are downloadable as WebVTT. Assembly uses
 memory-lean encode flags and is safe on the free 512MB tier.
+
+## Renders that outlive the container
+
+`/v1/video/render` used to keep job state in memory and the MP4 on the container disk, so a
+restart turned a working link into a bare 404. Now:
+
+- job state is written through to `video_jobs` as it changes, and `status`/`file` fall back
+  to that row when the process has never seen the id
+- a finished render is copied into the media store, and `/v1/video/file/:id` redirects to
+  `/media/:mediaId` when the disk copy is gone
+- failures answer with why they happened: `409` still rendering (with progress), `409` with
+  the render error, `410` finished-but-not-kept (a render over 45 MB), `404` truly unknown
+
+`/v1/health` is public now, so monitoring can reach it and a 401 is never mistaken for down.
+
+## Frame shape
+
+`aspect` names the shape: `9:16`/`vertical`/`shorts`/`tiktok` (1080×1920, the default),
+`16:9`/`wide`/`youtube` (1280×720), `1:1`/`square` (1080×1080), `4:5`/`feed`/`instagram`
+(1080×1350). Explicit `width`+`height` still wins, evened for H.264 and clamped to
+256–1920. Unknown names are refused with the list of valid ones.

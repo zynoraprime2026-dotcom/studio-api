@@ -65,11 +65,13 @@ test('landing page is served without auth', async () => {
   assert.ok(body.toLowerCase().includes('studio'), 'landing page should mention studio');
 });
 
-test('/v1/health is behind the API key gate', async () => {
+test('/v1/health answers without a key, so monitoring can reach it', async () => {
   const res = await fetch(base + '/v1/health');
-  assert.strictEqual(res.status, 401);
+  assert.strictEqual(res.status, 200);
   const body = await res.json();
-  assert.match(body.error, /api key/i);
+  assert.strictEqual(body.status, 'ok');
+  // the point of the endpoint: what is degraded right now, without spending a call
+  assert.ok(body.providers && typeof body.providers === 'object');
 });
 
 test('image generation rejects unauthenticated calls', async () => {
@@ -213,4 +215,22 @@ test('usage reports the monthly counter shape', async () => {
   assert.strictEqual(typeof body.limit, 'number');
   assert.strictEqual(typeof body.remaining, 'number');
   assert.ok(body.remaining >= 0);
+});
+
+test('a render link explains itself instead of a bare 404', async () => {
+  const signup = await fetch(base + '/v1/developers/signup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'render-link@example.com' })
+  });
+  const { key } = await signup.json();
+  const unknown = '00000000-0000-4000-8000-000000000000';
+
+  const file = await fetch(base + '/v1/video/file/' + unknown, { headers: { 'x-api-key': key } });
+  assert.equal(file.status, 404);
+  assert.match((await file.json()).error, /not found/i, 'says the job is unknown rather than "not ready"');
+
+  const status = await fetch(base + '/v1/video/status/' + unknown, { headers: { 'x-api-key': key } });
+  assert.equal(status.status, 404);
+  assert.match((await status.json()).error, /not found/i);
 });

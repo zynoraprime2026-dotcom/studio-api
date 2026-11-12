@@ -12,6 +12,7 @@ const crypto = require('crypto');
 const execFileAsync = promisify(execFile);
 const { createSlidingWindowLimiter, clientAddress } = require('./lib/ratelimit');
 const { buildReadiness } = require('./lib/readiness');
+const { resolveRenderSize, RENDER_SIZES } = require('./lib/sizes');
 const { normalizeContinuity, chainPlan, lastFrameArgs, isAllFallback } = require('./lib/continuity');
 const { clampDuration, normalizeDraft, narrationWordBudget, buildSuggestions } = require('./lib/director');
 
@@ -255,6 +256,18 @@ async function initDb() {
       image_url TEXT NOT NULL,
       prompt TEXT,
       created_at TIMESTAMPTZ
+    );
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS video_jobs (
+      id TEXT PRIMARY KEY,
+      status TEXT NOT NULL,
+      progress INT DEFAULT 0,
+      error TEXT,
+      video_id TEXT,
+      video_media_id TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
     );
   `);
   await pool.query(`
@@ -664,7 +677,7 @@ app.get('/v1/openapi.json', (req, res) => {
       '/v1/masjid/answer': { post: { summary: 'Answer a member question using Ilm API prayer times + stored announcements + LLM. Costs 2 monthly uses, max 20/hour per key', responses: { '200': { description: 'ok' }, '404': { description: 'mosque not found (or not yours)' }, '429': { description: 'rate or monthly limit' } } } },
       '/v1/db-check': { get: { summary: 'Database connection diagnostic', responses: { '200': { description: 'ok' } } } },
       '/v1/image/generate': { post: { summary: 'Generate an image from text (or a preset)', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { prompt: { type: 'string' }, preset: { type: 'string', description: 'preset name or id; combined with prompt if both given' }, width: { type: 'integer' }, height: { type: 'integer' }, model: { type: 'string' }, seed: { type: 'integer' } } } } } }, responses: { '200': { description: 'image URL' } } } },
-      '/v1/video/render': { post: { summary: 'Render a scene-based MP4 (narration, subtitles, webhook)', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' }, subtitles: { type: 'boolean' }, webhook: { type: 'string', description: 'https URL called when the render finishes or fails' }, scenes: { type: 'array', items: { '$ref': '#/components/schemas/Scene' } } } } } } }, responses: { '200': { description: 'job_id; poll /v1/video/status/:id' } } } },
+      '/v1/video/render': { post: { summary: 'Render a scene-based MP4 (narration, subtitles, webhook)', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' }, aspect: { type: 'string', description: 'vertical/9:16 (default), square/1:1, 4:5/feed/instagram, wide/16:9, or any key of RENDER_SIZES' }, width: { type: 'number' }, height: { type: 'number' }, subtitles: { type: 'boolean' }, webhook: { type: 'string', description: 'https URL called when the render finishes or fails' }, scenes: { type: 'array', items: { '$ref': '#/components/schemas/Scene' } } } } } } }, responses: { '200': { description: 'job_id; poll /v1/video/status/:id' } } } },
       '/v1/video/image-to-video': { post: { summary: 'Real image-to-video: animate a still into true motion footage (needs provider token)', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['image_url'], properties: { image_url: { type: 'string' }, style: { type: 'string', description: 'one of the keys from /v1/video/styles' }, prompt: { type: 'string' }, motion: { type: 'string' }, duration: { type: 'number', minimum: 2, maximum: 10 }, model: { type: 'string', enum: ['kling', 'hailuo', 'wan'] }, provider: { type: 'string', enum: ['replicate', 'fal'] }, webhook: { type: 'string' } } } } } }, responses: { '202': { description: 'job accepted, poll status_url' }, '503': { description: 'provider token not configured' } } } },
       '/v1/video/styles': { get: { summary: 'Available image-to-video styles and configured providers', responses: { '200': { description: 'ok' } } } },
       '/v1/video/status/{id}': { get: { summary: 'Render job status', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'status' } } } },
@@ -733,6 +746,17 @@ app.post('/v1/developers/signup', async (req, res) => {
 // ---------- auth middleware ----------
 const METERED = ['/v1/masjid/answer', '/v1/image/generate', '/v1/video/render', '/v1/video/from-image', '/v1/video/image-to-video', '/v1/audio/speak', '/v1/content/generate', '/v1/pdf/generate', '/v1/workflows', '/v1/portfolios', '/v1/games', '/v1/classes'];
 
+// Liveness has to answer without a key: a monitor that needs credentials cannot tell
+// "down" from "unauthorised", and this is the endpoint that reports what is degraded.
+app.get('/v1/health', (req, res) => res.json({
+  status: 'ok',
+  service: 'studio-api',
+  time: new Date().toISOString(),
+  uptime_seconds: Math.round(process.uptime()),
+  providers: providerReadiness(),
+  fonts: typeof hostFonts === 'function' ? hostFonts() : undefined
+}));
+
 app.use('/v1', async (req, res, next) => {
   const key = req.headers['x-api-key'];
   try {
@@ -777,15 +801,6 @@ const providerReadiness = () => buildReadiness({
   dbReady: !!process.env.DATABASE_URL,
   publicBaseUrl: process.env.PUBLIC_BASE_URL || null
 });
-
-app.get('/v1/health', (req, res) => res.json({
-  status: 'ok',
-  service: 'studio-api',
-  time: new Date().toISOString(),
-  uptime_seconds: Math.round(process.uptime()),
-  providers: providerReadiness(),
-  fonts: hostFonts()
-}));
 
 // ---------- image generation ----------
 // Primary provider: Cloudflare Workers AI (set CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN).
@@ -1147,6 +1162,69 @@ app.post('/v1/image/generate', async (req, res) => {
 // Renders a Ken Burns-style MP4 from scene images (URLs) and/or text cards.
 const jobs = new Map(); // id -> { status, progress, error, videoId }
 
+/*
+ * Jobs used to live only in this process, and the MP4 only on the container's disk.
+ * Both are gone after a restart, which is why a link that worked yesterday answers 404
+ * today with no explanation. State goes to Postgres as it changes, and a finished file is
+ * copied into the media store, so /v1/video/file can find it again.
+ */
+async function saveJob(jobId) {
+  const job = jobs.get(jobId);
+  if (!job || !pool || dbBroken) return;
+  try {
+    await pool.query(
+      `INSERT INTO video_jobs (id, status, progress, error, video_id, video_media_id)
+       VALUES ($1,$2,$3,$4,$5,$6)
+       ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, progress = EXCLUDED.progress,
+         error = EXCLUDED.error, video_id = EXCLUDED.video_id,
+         video_media_id = COALESCE(EXCLUDED.video_media_id, video_jobs.video_media_id),
+         updated_at = NOW()`,
+      [jobId, job.status || 'running', job.progress || 0, job.error || null, job.videoId || null, job.videoMediaId || null],
+    );
+  } catch (e) {
+    console.error('video job persist failed:', e.message);
+  }
+}
+
+async function loadJob(jobId) {
+  const inMemory = jobs.get(jobId);
+  if (inMemory) return inMemory;
+  if (!pool || dbBroken) return null;
+  try {
+    const r = await pool.query('SELECT id, status, progress, error, video_id, video_media_id FROM video_jobs WHERE id = $1', [jobId]);
+    if (!r.rowCount) return null;
+    const row = r.rows[0];
+    const job = {
+      status: row.status, progress: row.progress || 0, error: row.error || null,
+      videoId: row.video_id || null, videoMediaId: row.video_media_id || null, restored: true,
+    };
+    jobs.set(jobId, job);
+    return job;
+  } catch (e) {
+    return null;
+  }
+}
+
+/** Copies a finished render into the media store, so the link outlives the container. */
+async function persistVideo(jobId) {
+  try {
+    const file = path.join(VIDEOS_DIR, jobId, 'output.mp4');
+    if (!fs.existsSync(file)) return null;
+    const size = fs.statSync(file).size;
+    if (!size) return null;
+    if (size > 45 * 1024 * 1024) {
+      console.error('render too large to keep in the database:', size);
+      return null;
+    }
+    const mime = 'video/mp4';
+    const id = await mediaSave(fs.readFileSync(file), mime, 'render ' + jobId);
+    return id;
+  } catch (e) {
+    console.error('video persist failed:', e.message);
+    return null;
+  }
+}
+
 async function downloadImage(url, dest) {
   // The image provider occasionally 500s under load; retry with backoff.
   let lastErr = null;
@@ -1189,10 +1267,15 @@ app.post('/v1/video/render', async (req, res) => {
   if (!scenes || scenes.length === 0) return res.status(400).json({ error: 'scenes array with at least one scene is required' });
   if (scenes.length > 60) return res.status(400).json({ error: 'too many scenes (max 60)' });
 
-  // Orientation: default vertical 1080x1920 (Shorts/WhatsApp). width 1920 or 1280 -> widescreen 1280x720.
-  const isWidescreen = width === 1920 || width === 1280;
-  const W = isWidescreen ? 1280 : 1080;
-  const H = isWidescreen ? 720 : 1920;
+  // Shape comes from `aspect` (square, 4:5, 16:9, 9:16 …), width+height for an exact
+  // frame, and vertical otherwise.
+  let size;
+  try {
+    size = resolveRenderSize(req.body || {});
+  } catch (e) {
+    return res.status(e.status || 400).json({ error: e.message });
+  }
+  const { W, H } = size;
   const FPS = Math.min(Math.max(parseInt(fps) || 30, 12), 30);
   const jobId = crypto.randomUUID();
   const hook = (req.body && /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1))/.test(String(req.body.webhook || ''))) ? String(req.body.webhook) : null;
@@ -1278,6 +1361,8 @@ app.post('/v1/video/render', async (req, res) => {
         jobs.get(jobId).status = 'done';
         jobs.get(jobId).progress = 100;
         jobs.get(jobId).videoId = jobId;
+        jobs.get(jobId).videoMediaId = await persistVideo(jobId);
+        await saveJob(jobId);
         fireWebhook(jobs.get(jobId));
         return;
       }
@@ -1314,10 +1399,13 @@ app.post('/v1/video/render', async (req, res) => {
       jobs.get(jobId).status = 'done';
       jobs.get(jobId).progress = 100;
       jobs.get(jobId).videoId = videoId;
+      jobs.get(jobId).videoMediaId = await persistVideo(jobId);
+      await saveJob(jobId);
       fireWebhook(jobs.get(jobId));
     } catch (e) {
       jobs.get(jobId).status = 'failed';
       jobs.get(jobId).error = e.message;
+      await saveJob(jobId);
       fireWebhook(jobs.get(jobId));
     }
   })();
@@ -1689,17 +1777,31 @@ app.post('/v1/audio/speak', async (req, res) => {
   }
 });
 
-app.get('/v1/video/status/:id', (req, res) => {
-  const job = jobs.get(req.params.id);
-  if (!job) return res.status(404).json({ error: 'job not found' });
-  res.json({ status: job.status, progress: job.progress, error: job.error, model: job.model || null, video_url: job.status === 'done' ? `/v1/video/file/${job.videoId}` : null });
+app.get('/v1/video/status/:id', async (req, res) => {
+  const job = await loadJob(req.params.id);
+  if (!job) return res.status(404).json({ error: 'job not found on this instance and not in the database' });
+  res.json({
+    status: job.status,
+    progress: job.progress,
+    error: job.error,
+    model: job.model || null,
+    video_url: job.status === 'done' ? (job.videoMediaId ? '/media/' + job.videoMediaId : `/v1/video/file/${job.videoId || req.params.id}`) : null,
+    restored: !!job.restored,
+  });
 });
 
-app.get('/v1/video/file/:id', (req, res) => {
-  const job = jobs.get(req.params.id);
-  if (!job || job.status !== 'done') return res.status(404).json({ error: 'video not ready or not found' });
+app.get('/v1/video/file/:id', async (req, res) => {
+  const job = await loadJob(req.params.id);
   const p = path.join(VIDEOS_DIR, req.params.id, 'output.mp4');
-  if (!fs.existsSync(p)) return res.status(404).json({ error: 'video file missing' });
+  if (!fs.existsSync(p)) {
+    // The container's disk is ephemeral; the stored copy is what survives a restart.
+    if (job && job.videoMediaId) return res.redirect(302, '/media/' + job.videoMediaId);
+    if (!job) return res.status(404).json({ error: 'job not found — no record of it here or in the database' });
+    if (job.status === 'done') return res.status(410).json({ error: 'the render finished but its file was not kept (too large for the store) — render again' });
+    if (job.status === 'failed') return res.status(409).json({ error: 'the render failed: ' + (job.error || 'unknown reason') });
+    return res.status(409).json({ error: 'still rendering', progress: job.progress });
+  }
+  if (!job || job.status !== 'done') return res.status(409).json({ error: 'still rendering', progress: job && job.progress });
   res.setHeader('Content-Type', 'video/mp4');
   res.setHeader('Content-Disposition', `attachment; filename="studio-${req.params.id.slice(0, 8)}.mp4"`);
   fs.createReadStream(p).pipe(res);

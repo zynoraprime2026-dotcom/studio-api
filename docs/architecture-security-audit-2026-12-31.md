@@ -36,7 +36,7 @@ The owner key must be configured as a high-entropy deployment secret before thes
 | Medium | Database schema lifecycle | Tables and ALTER statements are created at application startup. Schema evolution is not yet managed as a reviewed migration sequence. | Introduce versioned migrations, backup/restore checks and rollback guidance before structural schema changes. |
 | Medium | Runtime dependencies and container size | The image installs Python packages and FFmpeg at build time, and runs a single Node process for all workloads. | Pin/lock Python dependencies, use a non-root runtime, add resource limits and split worker images only when measured load justifies it. |
 | Medium | Observability | Readiness reports provider configuration, but there is no complete trace/job correlation, queue-depth, latency, provider-cost or failure-rate view. | Add structured logs, request/job IDs, metrics, alerts and cost attribution per product/tenant. |
-| Medium | CI coverage | CI runs syntax checks and tests, but does not yet prove multi-tenant isolation, SSRF resistance, database concurrency, migration safety, Docker build or provider contract behavior. | Expand CI in small steps with deterministic mocks and no paid provider calls. |
+| Medium | CI coverage | Existing CI runs syntax checks and tests. This branch adds a daily regression/container build and weekly high/critical dependency audit, but multi-tenant isolation, SSRF resistance, database concurrency, migration safety and provider contract behavior still need dedicated tests. | Expand CI in small steps with deterministic mocks and no paid provider calls. |
 | Medium | Main branch protection is absent | GitHub reports `protected: false` for `main` and all listed branches. Direct pushes can bypass the pull-request checks. | Enable branch protection/rulesets requiring CI checks, block force-push/deletion and use reviewed pull requests for production-bound changes. |
 | Medium | Repository contains generated movie files | The default branch tree includes a generated movie directory with MP4s, stills and subtitle assets. These are runtime/user artifacts, not source code. | Keep the existing open PR #25 for ignore rules. Do not delete tracked media until ownership and backup/migration are confirmed. |
 | Medium | Public self-service key signup | Signup is unauthenticated and creates API keys based on an email address; a process-local limiter is the main brake. | Require verified email or an invitation/approval flow before external developer access; add durable abuse controls and key revocation. |
@@ -55,6 +55,17 @@ The recommended direction is a provider-neutral shared platform with clear bound
 8. **Storage layer** — PostgreSQL for metadata and job state; object storage for generated media; short-lived signed access where private media is required.
 
 Xano should call the gateway or domain API through server-side credentials. Browser clients should not receive shared provider secrets or privileged service keys. Tasveer should retain its own product-level API boundary while reusing approved shared capabilities.
+
+## Scheduled operations
+
+The branch retains the 10-minute service/database readiness check and adds a separate scheduled maintenance workflow:
+
+- **Every 10 minutes:** public service health and live database readiness; failed requests or unavailable database fail the run.
+- **Daily at 02:30 UTC (Ghana time):** locked dependency install, syntax checks, complete test suite and production Docker build.
+- **Sunday at 03:30 UTC:** npm dependency audit; high/critical findings fail the run and the JSON report is retained as a 30-day artifact.
+- **Manual dispatch:** both maintenance jobs can be run on demand.
+
+This schedule currently covers Studio API only. A true cross-product Zynora Prime ecosystem monitor needs verified health URLs for each deployed service and a least-privilege GitHub read credential for private repositories. It must not be represented as monitoring products whose deployment endpoints and access are not yet configured.
 
 ## Capacity and machine strategy
 

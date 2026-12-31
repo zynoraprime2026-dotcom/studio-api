@@ -181,6 +181,28 @@ test('signup is throttled per client address', async () => {
   }
 });
 
+test('database diagnostics, pruning and shared preset mutations reject unauthenticated callers', async () => {
+  const dbCheck = await fetch(base + '/v1/db-check');
+  assert.strictEqual(dbCheck.status, 403);
+
+  const prune = await fetch(base + '/v1/admin/prune', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dry_run: true })
+  });
+  assert.strictEqual(prune.status, 403);
+
+  const createPreset = await fetch(base + '/v1/presets', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: 'unauthorized-test', prompt: 'should not be created' })
+  });
+  assert.strictEqual(createPreset.status, 403);
+
+  const deletePreset = await fetch(base + '/v1/presets/custom-test', { method: 'DELETE' });
+  assert.strictEqual(deletePreset.status, 403);
+});
+
 test('image generation rejects a missing prompt without spending a provider call', async () => {
   const signup = await fetch(base + '/v1/developers/signup', {
     method: 'POST',

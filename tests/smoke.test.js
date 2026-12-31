@@ -210,6 +210,17 @@ test('database diagnostics, pruning and shared preset mutations reject non-owner
   assert.strictEqual(deletePreset.status, 403);
 });
 
+test('OpenAPI documents owner-only administrative operations', async () => {
+  const response = await fetch(base + '/v1/openapi.json');
+  assert.strictEqual(response.status, 200);
+  const spec = await response.json();
+  assert.ok(spec.components.securitySchemes.OwnerApiKeyAuth);
+  assert.ok(spec.paths['/v1/admin/prune'].post.security.some(x => x.OwnerApiKeyAuth));
+  assert.ok(spec.paths['/v1/db-check'].get.security.some(x => x.OwnerApiKeyAuth));
+  assert.ok(spec.paths['/v1/presets'].post.security.some(x => x.OwnerApiKeyAuth));
+  assert.ok(spec.paths['/v1/presets/{ref}'].delete.security.some(x => x.OwnerApiKeyAuth));
+});
+
 test('configured owner can reach administrative routes while destructive prune stays DB-gated', async () => {
   const headers = { 'x-api-key': 'smoke-owner-test-key', 'Content-Type': 'application/json' };
 

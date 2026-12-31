@@ -37,6 +37,7 @@ The owner key must be configured as a high-entropy deployment secret before thes
 | Medium | Runtime dependencies and container size | The image installs Python packages and FFmpeg at build time, and runs a single Node process for all workloads. | Pin/lock Python dependencies, use a non-root runtime, add resource limits and split worker images only when measured load justifies it. |
 | Medium | Observability | Readiness reports provider configuration, but there is no complete trace/job correlation, queue-depth, latency, provider-cost or failure-rate view. | Add structured logs, request/job IDs, metrics, alerts and cost attribution per product/tenant. |
 | Medium | CI coverage | CI runs syntax checks and tests, but does not yet prove multi-tenant isolation, SSRF resistance, database concurrency, migration safety, Docker build or provider contract behavior. | Expand CI in small steps with deterministic mocks and no paid provider calls. |
+| Medium | Main branch protection is absent | GitHub reports `protected: false` for `main` and all listed branches. Direct pushes can bypass the pull-request checks. | Enable branch protection/rulesets requiring CI checks, block force-push/deletion and use reviewed pull requests for production-bound changes. |
 | Medium | Repository contains generated movie files | The default branch tree includes a generated movie directory with MP4s, stills and subtitle assets. These are runtime/user artifacts, not source code. | Keep the existing open PR #25 for ignore rules. Do not delete tracked media until ownership and backup/migration are confirmed. |
 | Medium | Public self-service key signup | Signup is unauthenticated and creates API keys based on an email address; a process-local limiter is the main brake. | Require verified email or an invitation/approval flow before external developer access; add durable abuse controls and key revocation. |
 
@@ -92,7 +93,8 @@ Do not remove existing product domains merely because they are outside the propo
 
 ## Delivery sequence
 
-1. **Security containment:** protect admin/diagnostic/preset mutation routes; verify regression tests.
+1. **Repository controls:** protect `main`, require CI, and keep production-bound changes behind reviewed pull requests.
+2. **Security containment:** protect admin/diagnostic/preset mutation routes; verify regression tests.
 2. **Runtime truth:** inspect Render service, disk, environment variable presence (never values), database connectivity, provider readiness and recent deployment logs.
 3. **Data safety:** identify tracked media ownership, verify backups and define retention/deletion policy.
 4. **Tenant and credential foundation:** design key hashing, revocation, scopes, product identities and durable quota reservation.

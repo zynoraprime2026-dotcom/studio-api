@@ -30,7 +30,7 @@ before(async () => {
   base = 'http://127.0.0.1:' + port;
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-api-test-'));
 
-  const env = { ...process.env, PORT: String(port), WORK_DIR: workDir, NODE_ENV: 'test', SIGNUP_RATE_LIMIT: '1000' };
+  const env = { ...process.env, PORT: String(port), WORK_DIR: workDir, NODE_ENV: 'test', SIGNUP_RATE_LIMIT: '1000', OWNER_API_KEY: 'smoke-owner-test-key' };
   delete env.DATABASE_URL; // keys stay in memory: no external services needed
 
   child = spawn(process.execPath, ['server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -208,6 +208,27 @@ test('database diagnostics, pruning and shared preset mutations reject non-owner
 
   const deletePreset = await fetch(base + '/v1/presets/custom-test', { method: 'DELETE', headers });
   assert.strictEqual(deletePreset.status, 403);
+});
+
+test('configured owner can reach administrative routes while destructive prune stays DB-gated', async () => {
+  const headers = { 'x-api-key': 'smoke-owner-test-key', 'Content-Type': 'application/json' };
+
+  const dbCheck = await fetch(base + '/v1/db-check', { headers });
+  assert.strictEqual(dbCheck.status, 200);
+
+  const prune = await fetch(base + '/v1/admin/prune', {
+    method: 'POST', headers, body: JSON.stringify({ dry_run: true })
+  });
+  assert.strictEqual(prune.status, 503, 'owner authorization passes, but pruning requires a live database');
+
+  const createPreset = await fetch(base + '/v1/presets', {
+    method: 'POST', headers,
+    body: JSON.stringify({ name: 'smoke-owner-preset', prompt: 'temporary test preset' })
+  });
+  assert.strictEqual(createPreset.status, 201);
+
+  const deletePreset = await fetch(base + '/v1/presets/smoke-owner-preset', { method: 'DELETE', headers });
+  assert.strictEqual(deletePreset.status, 200);
 });
 
 test('image generation rejects a missing prompt without spending a provider call', async () => {

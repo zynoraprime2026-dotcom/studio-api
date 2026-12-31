@@ -756,14 +756,28 @@ const METERED = ['/v1/masjid/answer', '/v1/image/generate', '/v1/video/render', 
 
 // Liveness has to answer without a key: a monitor that needs credentials cannot tell
 // "down" from "unauthorised", and this is the endpoint that reports what is degraded.
-app.get('/v1/health', (req, res) => res.json({
-  status: 'ok',
-  service: 'studio-api',
-  time: new Date().toISOString(),
-  uptime_seconds: Math.round(process.uptime()),
-  providers: providerReadiness(),
-  fonts: typeof hostFonts === 'function' ? hostFonts() : undefined
-}));
+app.get('/v1/health', async (req, res) => {
+  // Liveness stays available when a dependency is down, but readiness must
+  // reflect a real database round-trip rather than only DATABASE_URL presence.
+  let dbReady = !!pool && !dbBroken;
+  if (dbReady) {
+    try {
+      await pool.query('SELECT 1');
+    } catch (e) {
+      dbReady = false;
+      lastDbError = String(e.message || e).slice(0, 300);
+      if (isFatalDbError(e)) dbBroken = true;
+    }
+  }
+  res.json({
+    status: 'ok',
+    service: 'studio-api',
+    time: new Date().toISOString(),
+    uptime_seconds: Math.round(process.uptime()),
+    providers: providerReadiness(dbReady),
+    fonts: typeof hostFonts === 'function' ? hostFonts() : undefined
+  });
+});
 
 app.use('/v1', async (req, res, next) => {
   const key = req.headers['x-api-key'];
@@ -799,14 +813,14 @@ app.get('/v1/usage', async (req, res) => {
 });
 
 // Providers fail down silently by design, so /v1/health reports readiness.
-const providerReadiness = () => buildReadiness({
+const providerReadiness = (dbReadyOverride) => buildReadiness({
   imageReady: cfReady,
   imageModel: CF_IMAGE_MODEL,
   replicateReady: !!process.env.REPLICATE_API_TOKEN,
   falReady: !!process.env.FAL_KEY,
   llmReady: !!(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY),
   llmProviders: [process.env.GROQ_API_KEY ? 'groq' : null, process.env.GEMINI_API_KEY ? 'gemini' : null].filter(Boolean),
-  dbReady: !!process.env.DATABASE_URL,
+  dbReady: typeof dbReadyOverride === 'boolean' ? dbReadyOverride : (!!pool && !dbBroken),
   publicBaseUrl: process.env.PUBLIC_BASE_URL || null
 });
 

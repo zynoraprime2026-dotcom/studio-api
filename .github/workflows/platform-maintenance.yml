@@ -1,0 +1,75 @@
+name: platform-maintenance
+
+on:
+  schedule:
+    # Daily regression and container build: Ghana time is UTC.
+    - cron: '30 2 * * *'
+    # Weekly dependency/security review.
+    - cron: '30 3 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-api-platform-maintenance
+  cancel-in-progress: false
+
+jobs:
+  daily-regression:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 2 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Syntax checks
+        run: |
+          node --check server.js
+          node --check lib/readiness.js
+          node --check lib/ratelimit.js
+          node --check lib/dbhealth.js
+      - name: Run complete test suite
+        run: npm test
+      - name: Build production container
+        run: docker build --pull -t studio-api:scheduled-check .
+
+  weekly-dependency-review:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '30 3 * * 0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Create dependency audit report
+        shell: bash
+        run: |
+          set +e
+          npm audit --json --audit-level=high > npm-audit.json
+          audit_status=$?
+          set -e
+          echo "audit_status=$audit_status" >> "$GITHUB_OUTPUT"
+        id: audit
+      - name: Upload dependency audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-api-npm-audit-${{ github.run_id }}
+          path: npm-audit.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Fail on high or critical dependency findings
+        if: steps.audit.outputs.audit_status != '0'
+        run: |
+          echo "::error::npm audit reported high or critical dependency findings. Review the uploaded report before updating dependencies."
+          exit 1

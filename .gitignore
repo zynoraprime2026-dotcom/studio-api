@@ -1,3 +1,13 @@
 node_modules/
 .env
+.env.*
+!.env.example
 data/
+# Runtime-generated media and job workspaces must live in controlled storage,
+# not in the public source repository.
+/movies/
+/videos/
+/workflows/
+/media/
+*.log
+npm-debug.log*

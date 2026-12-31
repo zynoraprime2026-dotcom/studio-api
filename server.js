@@ -489,6 +489,8 @@ async function incrUsage(key) {
 
 // diagnostic: shows whether the DB connection is healthy
 app.get('/v1/db-check', async (req, res) => {
+  // This diagnostic exposes infrastructure details; keep it owner-only.
+  if (!isOwnerKey(req.headers['x-api-key'])) return res.status(403).json({ error: 'Owner API key required' });
   if (!pool) await connectDb(); // self-heal: re-probe candidates if connection was lost at boot
   const out = { db_configured: !!pool, active_host: activeDbUrl ? new URL(activeDbUrl).hostname + ':' + new URL(activeDbUrl).port : null, probe_errors: dbProbeErrors.slice(0, 8), last_error: lastDbError ? String(lastDbError).slice(0, 300) : null, live: null };
   if (pool) {
@@ -512,6 +514,8 @@ app.get('/v1/db-check', async (req, res) => {
 // Older binaries are what fill the project, so this drops them oldest-first,
 // reports what it freed, and refuses to run without a real connection.
 app.post('/v1/admin/prune', async (req, res) => {
+  // This endpoint deletes persisted media. Never expose it before the global auth gate.
+  if (!isOwnerKey(req.headers['x-api-key'])) return res.status(403).json({ error: 'Owner API key required' });
   if (!pool || dbBroken) return res.status(503).json({ error: 'no database connection to prune' });
   const b = req.body || {};
   const dryRun = b.dry_run === true || b.dryRun === true;
@@ -632,6 +636,8 @@ app.get('/v1/presets', async (req, res) => {
 });
 
 app.post('/v1/presets', async (req, res) => {
+  // Custom presets are a shared catalog, so only the configured owner may mutate it.
+  if (!isOwnerKey(req.headers['x-api-key'])) return res.status(403).json({ error: 'Owner API key required' });
   const b = req.body || {};
   const name = String(b.name || '').trim().toLowerCase().replace(/\s+/g, '-');
   const prompt = String(b.prompt || '').trim();
@@ -649,6 +655,8 @@ app.get('/v1/presets/:ref', async (req, res) => {
 });
 
 app.delete('/v1/presets/:ref', async (req, res) => {
+  // Deleting a shared preset is an administrative action.
+  if (!isOwnerKey(req.headers['x-api-key'])) return res.status(403).json({ error: 'Owner API key required' });
   const p = await findPreset(req.params.ref);
   if (!p) return res.status(404).json({ error: 'preset not found' });
   if (BUILTIN_PRESETS.some(b => b.id === p.id)) return res.status(400).json({ error: 'built-in presets cannot be deleted' });

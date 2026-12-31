@@ -133,6 +133,7 @@ test('health reports provider readiness instead of hiding silent fallbacks', asy
   assert.ok(Array.isArray(p.image_to_video));
   assert.strictEqual(typeof p.llm, 'boolean');
   assert.strictEqual(typeof p.database, 'boolean');
+  assert.strictEqual(p.database, false, 'database readiness must reflect the absent live connection');
   // no keys configured in the test environment, so every degradation must be named
   assert.ok(Array.isArray(p.degraded));
   assert.ok(p.degraded.length > 0);
@@ -181,25 +182,31 @@ test('signup is throttled per client address', async () => {
   }
 });
 
-test('database diagnostics, pruning and shared preset mutations reject unauthenticated callers', async () => {
-  const dbCheck = await fetch(base + '/v1/db-check');
+test('database diagnostics, pruning and shared preset mutations reject non-owner callers', async () => {
+  const signup = await fetch(base + '/v1/developers/signup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'non-owner-security-test@example.com' })
+  });
+  assert.strictEqual(signup.status, 200);
+  const { key } = await signup.json();
+  const headers = { 'Content-Type': 'application/json', 'x-api-key': key };
+
+  const dbCheck = await fetch(base + '/v1/db-check', { headers });
   assert.strictEqual(dbCheck.status, 403);
 
   const prune = await fetch(base + '/v1/admin/prune', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ dry_run: true })
+    method: 'POST', headers, body: JSON.stringify({ dry_run: true })
   });
   assert.strictEqual(prune.status, 403);
 
   const createPreset = await fetch(base + '/v1/presets', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers,
     body: JSON.stringify({ name: 'unauthorized-test', prompt: 'should not be created' })
   });
   assert.strictEqual(createPreset.status, 403);
 
-  const deletePreset = await fetch(base + '/v1/presets/custom-test', { method: 'DELETE' });
+  const deletePreset = await fetch(base + '/v1/presets/custom-test', { method: 'DELETE', headers });
   assert.strictEqual(deletePreset.status, 403);
 });
 

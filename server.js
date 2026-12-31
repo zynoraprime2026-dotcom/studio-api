@@ -489,6 +489,8 @@ async function incrUsage(key) {
 
 // diagnostic: shows whether the DB connection is healthy
 app.get('/v1/db-check', async (req, res) => {
+  // This diagnostic exposes infrastructure details; keep it owner-only.
+  if (!isOwnerKey(req.headers['x-api-key'])) return res.status(403).json({ error: 'Owner API key required' });
   if (!pool) await connectDb(); // self-heal: re-probe candidates if connection was lost at boot
   const out = { db_configured: !!pool, active_host: activeDbUrl ? new URL(activeDbUrl).hostname + ':' + new URL(activeDbUrl).port : null, probe_errors: dbProbeErrors.slice(0, 8), last_error: lastDbError ? String(lastDbError).slice(0, 300) : null, live: null };
   if (pool) {
@@ -512,6 +514,8 @@ app.get('/v1/db-check', async (req, res) => {
 // Older binaries are what fill the project, so this drops them oldest-first,
 // reports what it freed, and refuses to run without a real connection.
 app.post('/v1/admin/prune', async (req, res) => {
+  // This endpoint deletes persisted media. Never expose it before the global auth gate.
+  if (!isOwnerKey(req.headers['x-api-key'])) return res.status(403).json({ error: 'Owner API key required' });
   if (!pool || dbBroken) return res.status(503).json({ error: 'no database connection to prune' });
   const b = req.body || {};
   const dryRun = b.dry_run === true || b.dryRun === true;
@@ -632,6 +636,8 @@ app.get('/v1/presets', async (req, res) => {
 });
 
 app.post('/v1/presets', async (req, res) => {
+  // Custom presets are a shared catalog, so only the configured owner may mutate it.
+  if (!isOwnerKey(req.headers['x-api-key'])) return res.status(403).json({ error: 'Owner API key required' });
   const b = req.body || {};
   const name = String(b.name || '').trim().toLowerCase().replace(/\s+/g, '-');
   const prompt = String(b.prompt || '').trim();
@@ -649,6 +655,8 @@ app.get('/v1/presets/:ref', async (req, res) => {
 });
 
 app.delete('/v1/presets/:ref', async (req, res) => {
+  // Deleting a shared preset is an administrative action.
+  if (!isOwnerKey(req.headers['x-api-key'])) return res.status(403).json({ error: 'Owner API key required' });
   const p = await findPreset(req.params.ref);
   if (!p) return res.status(404).json({ error: 'preset not found' });
   if (BUILTIN_PRESETS.some(b => b.id === p.id)) return res.status(400).json({ error: 'built-in presets cannot be deleted' });
@@ -663,7 +671,8 @@ app.get('/v1/openapi.json', (req, res) => {
     info: { title: 'Studio API', version: '1.8.0', description: 'AI media engine: images, videos with narration and subtitles, speech, lesson PDFs, prompt presets, multi-step workflows. Companion to the Ilm API. Auth: x-api-key header on every /v1 request. Free tier: metered endpoints count toward a monthly limit.' },
     servers: [{ url: 'https://studio-api-nqpm.onrender.com' }],
     components: {
-      securitySchemes: { ApiKeyAuth: { type: 'apiKey', in: 'header', name: 'x-api-key' } },
+      securitySchemes: { ApiKeyAuth: { type: 'apiKey', in: 'header', name: 'x-api-key', description: 'Developer API key' }, OwnerApiKeyAuth: { type: 'apiKey', in: 'header', name: 'x-api-key', description: 'Owner API key; required for administrative operations' } },
+
       schemas: {
         Scene: { type: 'object', properties: { image: { type: 'string', description: 'image URL for the scene' }, text: { type: 'string', description: 'text card content' }, narration: { type: 'string', description: 'spoken audio for the scene (auto-timed)' }, duration: { type: 'number' }, subtitles: { type: 'boolean' } } },
         Preset: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, category: { type: 'string' }, prompt: { type: 'string' }, params: { type: 'object' } } },
@@ -675,7 +684,8 @@ app.get('/v1/openapi.json', (req, res) => {
       '/v1/masjid/register': { post: { summary: 'Register a mosque (returns mosqueId; owned by your API key)', responses: { '201': { description: 'created' }, '400': { description: 'mosqueName and city required' } } } },
       '/v1/masjid/announce': { post: { summary: "Store a mosque announcement (Jumu'ah times, programs, fundraisers) — owner key only", responses: { '201': { description: 'stored' }, '404': { description: 'mosque not found (or not yours)' } } } },
       '/v1/masjid/answer': { post: { summary: 'Answer a member question using Ilm API prayer times + stored announcements + LLM. Costs 2 monthly uses, max 20/hour per key', responses: { '200': { description: 'ok' }, '404': { description: 'mosque not found (or not yours)' }, '429': { description: 'rate or monthly limit' } } } },
-      '/v1/db-check': { get: { summary: 'Database connection diagnostic', responses: { '200': { description: 'ok' } } } },
+      '/v1/admin/prune': { post: { summary: 'Owner-only destructive cleanup of old persisted media and movie assets; use dry_run first', security: [{ OwnerApiKeyAuth: [] }], requestBody: { required: false, content: { 'application/json': { schema: { type: 'object', properties: { dry_run: { type: 'boolean', default: true }, keep_movies: { type: 'integer', minimum: 0, maximum: 50 }, keep_days: { type: 'integer', minimum: 0, maximum: 365 }, truncate_assets: { type: 'boolean', default: false } } } } } }, responses: { '200': { description: 'dry-run plan or prune result' }, '403': { description: 'owner key required' }, '503': { description: 'database unavailable' } } } },
+      '/v1/db-check': { get: { summary: 'Owner-only database connection diagnostic', security: [{ OwnerApiKeyAuth: [] }], responses: { '200': { description: 'ok' } } } },
       '/v1/image/generate': { post: { summary: 'Generate an image from text (or a preset)', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { prompt: { type: 'string' }, preset: { type: 'string', description: 'preset name or id; combined with prompt if both given' }, width: { type: 'integer' }, height: { type: 'integer' }, model: { type: 'string' }, seed: { type: 'integer' } } } } } }, responses: { '200': { description: 'image URL' } } } },
       '/v1/video/render': { post: { summary: 'Render a scene-based MP4 (narration, subtitles, webhook)', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' }, aspect: { type: 'string', description: 'vertical/9:16 (default), square/1:1, 4:5/feed/instagram, wide/16:9, or any key of RENDER_SIZES' }, width: { type: 'number' }, height: { type: 'number' }, subtitles: { type: 'boolean' }, webhook: { type: 'string', description: 'https URL called when the render finishes or fails' }, scenes: { type: 'array', items: { '$ref': '#/components/schemas/Scene' } } } } } } }, responses: { '200': { description: 'job_id; poll /v1/video/status/:id' } } } },
       '/v1/video/image-to-video': { post: { summary: 'Real image-to-video: animate a still into true motion footage (needs provider token)', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['image_url'], properties: { image_url: { type: 'string' }, style: { type: 'string', description: 'one of the keys from /v1/video/styles' }, prompt: { type: 'string' }, motion: { type: 'string' }, duration: { type: 'number', minimum: 2, maximum: 10 }, model: { type: 'string', enum: ['kling', 'hailuo', 'wan'] }, provider: { type: 'string', enum: ['replicate', 'fal'] }, webhook: { type: 'string' } } } } } }, responses: { '202': { description: 'job accepted, poll status_url' }, '503': { description: 'provider token not configured' } } } },
@@ -685,8 +695,8 @@ app.get('/v1/openapi.json', (req, res) => {
       '/v1/video/thumbnail/{id}': { get: { summary: 'Branded cover image from a finished video', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, { name: 'at', in: 'query', schema: { type: 'number' }, description: 'frame time in seconds' }, { name: 'text', in: 'query', schema: { type: 'string' }, description: 'title overlay' }], responses: { '200': { description: 'jpeg bytes' } } } },
       '/v1/audio/speak': { post: { summary: 'Text to speech MP3', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['text'], properties: { text: { type: 'string' }, voice: { type: 'string', description: 'e.g. en-US-GuyNeural, ar-SA-HamedNeural' }, rate: { type: 'string', description: 'e.g. +10%' } } } } } }, responses: { '200': { description: 'audio/mpeg bytes' } } } },
       '/v1/pdf/generate': { post: { summary: 'Lesson PDF with vocalized Arabic + grammar sections', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['title', 'sections'], properties: { title: { type: 'string' }, subtitle: { type: 'string' }, footer: { type: 'string' }, sections: { type: 'array', items: { type: 'object', properties: { heading: { type: 'string' }, body: { type: 'string' } } } } } } } } }, responses: { '200': { description: 'application/pdf bytes' } } } },
-      '/v1/presets': { get: { summary: 'List prompt presets (filter by ?category=)', responses: { '200': { description: 'ok' } } }, post: { summary: 'Create a prompt preset', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['name', 'prompt'], properties: { name: { type: 'string' }, category: { type: 'string' }, prompt: { type: 'string' }, params: { type: 'object' } } } } } }, responses: { '201': { description: 'created' } } } },
-      '/v1/presets/{ref}': { get: { summary: 'Get one preset', parameters: [{ name: 'ref', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'ok' } } }, delete: { summary: 'Delete a custom preset', parameters: [{ name: 'ref', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'deleted' } } } },
+      '/v1/presets': { get: { summary: 'List prompt presets (filter by ?category=)', responses: { '200': { description: 'ok' } } }, post: { summary: 'Owner-only: create a shared prompt preset', security: [{ OwnerApiKeyAuth: [] }], requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['name', 'prompt'], properties: { name: { type: 'string' }, category: { type: 'string' }, prompt: { type: 'string' }, params: { type: 'object' } } } } } }, responses: { '201': { description: 'created' } } } },
+      '/v1/presets/{ref}': { get: { summary: 'Get one preset', parameters: [{ name: 'ref', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'ok' } } }, delete: { summary: 'Owner-only: delete a custom preset', security: [{ OwnerApiKeyAuth: [] }], parameters: [{ name: 'ref', in: 'path', required: true, schema: { type: 'string' } }], responses: { '200': { description: 'deleted' } } } },
       '/v1/content/generate': { post: { summary: 'Generate shorts scripts, lessons, or social posts', responses: { '200': { description: 'ok' } } } },
       '/v1/workflows': { post: { summary: 'Run a multi-step generation workflow (image, speech, animate, content steps; outputs chain forward via {{stepId.field}})', requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['steps'], properties: { name: { type: 'string' }, webhook: { type: 'string', description: 'https URL called on completion or failure' }, steps: { type: 'array', maxItems: 20, items: { type: 'object', required: ['action'], properties: { id: { type: 'string', description: 'reference id, default s1, s2... used in {{id.field}} templates' }, action: { type: 'string', enum: ['image', 'speech', 'animate', 'content'] }, params: { type: 'object', description: 'action-specific params; strings may embed {{stepId.field}} references to earlier outputs' } } } } } } } } }, responses: { '202': { description: 'workflow queued; poll /v1/workflows/{id}' } } } },
       '/v1/workflows/list': { get: { summary: 'List your recent workflows', responses: { '200': { description: 'ok' } } } },
@@ -748,14 +758,28 @@ const METERED = ['/v1/masjid/answer', '/v1/image/generate', '/v1/video/render', 
 
 // Liveness has to answer without a key: a monitor that needs credentials cannot tell
 // "down" from "unauthorised", and this is the endpoint that reports what is degraded.
-app.get('/v1/health', (req, res) => res.json({
-  status: 'ok',
-  service: 'studio-api',
-  time: new Date().toISOString(),
-  uptime_seconds: Math.round(process.uptime()),
-  providers: providerReadiness(),
-  fonts: typeof hostFonts === 'function' ? hostFonts() : undefined
-}));
+app.get('/v1/health', async (req, res) => {
+  // Liveness stays available when a dependency is down, but readiness must
+  // reflect a real database round-trip rather than only DATABASE_URL presence.
+  let dbReady = !!pool && !dbBroken;
+  if (dbReady) {
+    try {
+      await pool.query('SELECT 1');
+    } catch (e) {
+      dbReady = false;
+      lastDbError = String(e.message || e).slice(0, 300);
+      if (isFatalDbError(e)) dbBroken = true;
+    }
+  }
+  res.json({
+    status: 'ok',
+    service: 'studio-api',
+    time: new Date().toISOString(),
+    uptime_seconds: Math.round(process.uptime()),
+    providers: providerReadiness(dbReady),
+    fonts: typeof hostFonts === 'function' ? hostFonts() : undefined
+  });
+});
 
 app.use('/v1', async (req, res, next) => {
   const key = req.headers['x-api-key'];
@@ -791,14 +815,14 @@ app.get('/v1/usage', async (req, res) => {
 });
 
 // Providers fail down silently by design, so /v1/health reports readiness.
-const providerReadiness = () => buildReadiness({
+const providerReadiness = (dbReadyOverride) => buildReadiness({
   imageReady: cfReady,
   imageModel: CF_IMAGE_MODEL,
   replicateReady: !!process.env.REPLICATE_API_TOKEN,
   falReady: !!process.env.FAL_KEY,
   llmReady: !!(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY),
   llmProviders: [process.env.GROQ_API_KEY ? 'groq' : null, process.env.GEMINI_API_KEY ? 'gemini' : null].filter(Boolean),
-  dbReady: !!process.env.DATABASE_URL,
+  dbReady: typeof dbReadyOverride === 'boolean' ? dbReadyOverride : (!!pool && !dbBroken),
   publicBaseUrl: process.env.PUBLIC_BASE_URL || null
 });
 

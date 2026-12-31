@@ -30,7 +30,7 @@ before(async () => {
   base = 'http://127.0.0.1:' + port;
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-api-test-'));
 
-  const env = { ...process.env, PORT: String(port), WORK_DIR: workDir, NODE_ENV: 'test', SIGNUP_RATE_LIMIT: '1000' };
+  const env = { ...process.env, PORT: String(port), WORK_DIR: workDir, NODE_ENV: 'test', SIGNUP_RATE_LIMIT: '1000', OWNER_API_KEY: 'smoke-owner-test-key' };
   delete env.DATABASE_URL; // keys stay in memory: no external services needed
 
   child = spawn(process.execPath, ['server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -133,6 +133,7 @@ test('health reports provider readiness instead of hiding silent fallbacks', asy
   assert.ok(Array.isArray(p.image_to_video));
   assert.strictEqual(typeof p.llm, 'boolean');
   assert.strictEqual(typeof p.database, 'boolean');
+  assert.strictEqual(p.database, false, 'database readiness must reflect the absent live connection');
   // no keys configured in the test environment, so every degradation must be named
   assert.ok(Array.isArray(p.degraded));
   assert.ok(p.degraded.length > 0);
@@ -179,6 +180,66 @@ test('signup is throttled per client address', async () => {
   } finally {
     if (!proc.killed) proc.kill('SIGKILL');
   }
+});
+
+test('database diagnostics, pruning and shared preset mutations reject non-owner callers', async () => {
+  const signup = await fetch(base + '/v1/developers/signup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'non-owner-security-test@example.com' })
+  });
+  assert.strictEqual(signup.status, 200);
+  const { key } = await signup.json();
+  const headers = { 'Content-Type': 'application/json', 'x-api-key': key };
+
+  const dbCheck = await fetch(base + '/v1/db-check', { headers });
+  assert.strictEqual(dbCheck.status, 403);
+
+  const prune = await fetch(base + '/v1/admin/prune', {
+    method: 'POST', headers, body: JSON.stringify({ dry_run: true })
+  });
+  assert.strictEqual(prune.status, 403);
+
+  const createPreset = await fetch(base + '/v1/presets', {
+    method: 'POST', headers,
+    body: JSON.stringify({ name: 'unauthorized-test', prompt: 'should not be created' })
+  });
+  assert.strictEqual(createPreset.status, 403);
+
+  const deletePreset = await fetch(base + '/v1/presets/custom-test', { method: 'DELETE', headers });
+  assert.strictEqual(deletePreset.status, 403);
+});
+
+test('OpenAPI documents owner-only administrative operations', async () => {
+  const response = await fetch(base + '/v1/openapi.json');
+  assert.strictEqual(response.status, 200);
+  const spec = await response.json();
+  assert.ok(spec.components.securitySchemes.OwnerApiKeyAuth);
+  assert.ok(spec.paths['/v1/admin/prune'].post.security.some(x => x.OwnerApiKeyAuth));
+  assert.ok(spec.paths['/v1/db-check'].get.security.some(x => x.OwnerApiKeyAuth));
+  assert.ok(spec.paths['/v1/presets'].post.security.some(x => x.OwnerApiKeyAuth));
+  assert.ok(spec.paths['/v1/presets/{ref}'].delete.security.some(x => x.OwnerApiKeyAuth));
+});
+
+test('configured owner can reach administrative routes while destructive prune stays DB-gated', async () => {
+  const headers = { 'x-api-key': 'smoke-owner-test-key', 'Content-Type': 'application/json' };
+
+  const dbCheck = await fetch(base + '/v1/db-check', { headers });
+  assert.strictEqual(dbCheck.status, 200);
+
+  const prune = await fetch(base + '/v1/admin/prune', {
+    method: 'POST', headers, body: JSON.stringify({ dry_run: true })
+  });
+  assert.strictEqual(prune.status, 503, 'owner authorization passes, but pruning requires a live database');
+
+  const createPreset = await fetch(base + '/v1/presets', {
+    method: 'POST', headers,
+    body: JSON.stringify({ name: 'smoke-owner-preset', prompt: 'temporary test preset' })
+  });
+  assert.strictEqual(createPreset.status, 201);
+
+  const deletePreset = await fetch(base + '/v1/presets/smoke-owner-preset', { method: 'DELETE', headers });
+  assert.strictEqual(deletePreset.status, 200);
 });
 
 test('image generation rejects a missing prompt without spending a provider call', async () => {

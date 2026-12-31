@@ -17,7 +17,7 @@ The most urgent finding is route-order authentication bypass: several routes are
 2. `POST /v1/admin/prune` now requires the configured `OWNER_API_KEY`.
 3. Custom preset creation and deletion now require the configured `OWNER_API_KEY`, because presets form a shared catalog rather than tenant-owned records.
 4. `.env.example` documents the owner secret without providing a real value.
-5. Smoke tests assert that unauthenticated calls to all four protected operations are rejected.
+5. Smoke tests assert that valid non-owner keys are rejected for all four protected operations and that the configured owner key can access them; destructive pruning remains blocked without a live database.
 
 The owner key must be configured as a high-entropy deployment secret before these administrative endpoints can be used. This branch does not set or rotate deployment secrets.
 
